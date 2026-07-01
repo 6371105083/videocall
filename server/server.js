@@ -6,7 +6,7 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: {
-    origin: ["http://localhost:5173", "https://videocall-eosin-two.vercel.app/"], // add your vercel url
+    origin: ["http://localhost:5173", "https://videocall-eosin-two.vercel.app"], // add your vercel url
     methods: ["GET", "POST"],
     credentials: true
   }
