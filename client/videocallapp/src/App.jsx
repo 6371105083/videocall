@@ -1,13 +1,8 @@
-import React from 'react'
-import VideoCall from './components/VideoCall'
+import React from 'react';
+import VideoCall from './components/VideoCall';
 
 const App = () => {
-  return (
-    <div>
-Hello
-      <VideoCall />
-    </div>
-  )
-}
+  return <VideoCall />;
+};
 
-export default App
+export default App;
