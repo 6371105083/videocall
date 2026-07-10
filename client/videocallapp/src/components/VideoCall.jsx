@@ -355,7 +355,7 @@ function VideoCall() {
   return (
     <div
       ref={containerRef}
-      className="flex h-screen w-full flex-col bg-[#2c3925] font-[Inter,system-ui,sans-serif] text-[#EDEFF4]"
+      className="flex h-screen w-full flex-col bg-[#53ae21] font-[Inter,system-ui,sans-serif] text-[#EDEFF4]"
     >
       <CallHeader
         statusMeta={statusMeta}
