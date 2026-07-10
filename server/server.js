@@ -1,8 +1,34 @@
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
+const dotenv =  require("dotenv");
+const cookieParser = require('cookie-parser');
+const cors = require('cors');
+const socketHandler = require("./socket/socket")
+const sequelize =  require("./config/db")
+const User = require("./models/User")
 
+dotenv.config();
+
+//create the express app
 const app = express();
+
+// Configures middleware (JSON, cookies, CORS).
+app.use(express.json());
+app.use(cookieParser());
+
+// For Express HTTP requests
+app.use(
+  cors({
+    origin: [
+      "http://localhost:5173",
+      "https://videocall-eosin-two.vercel.app",
+    ],
+    credentials: true,
+  })
+);
+
+//create the socket io server For Socket.IO connections
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: {
@@ -14,32 +40,30 @@ const io = new Server(server, {
 
 app.use(express.static('public'));
 
-io.on('connection', (socket) => {
-  console.log('User connected:', socket.id);
+//connect the route
+const authRoutes = require("./routes/authRoutes");
 
-  socket.on('join-room', (roomId) => {
-    socket.join(roomId);
-    console.log(`User ${socket.id} joined room ${roomId}`);
+app.use("/api/auth", authRoutes);
+
+
+// Initialize Socket.IO events
+socketHandler(io);
+
+const PORT = process.env.PORT || 3000;
+
+//Connects to PostgreSQL using squelize
+sequelize
+  .authenticate()
+  .then(async () => {
+    console.log("✅ Database connected successfully");
+
+    await sequelize.sync();
+    console.log("✅ Database synced");
+
+    server.listen(PORT, () => {
+      console.log(`🚀 Server running on http://localhost:${PORT}`);
+    });
+  })
+  .catch((err) => {
+    console.error("❌ Database connection failed:", err);
   });
-
-  socket.on('offer', (data) => {
-    socket.to(data.roomId).emit('offer', { offer: data.offer, from: socket.id });
-  });
-
-  socket.on('answer', (data) => {
-    socket.to(data.roomId).emit('answer', { answer: data.answer, from: socket.id });
-  });
-
-  socket.on('ice-candidate', (data) => {
-    socket.to(data.roomId).emit('ice-candidate', { candidate: data.candidate, from: socket.id });
-  });
-
-  socket.on('disconnect', () => {
-    console.log('User disconnected:', socket.id);
-  });
-});
-
-const PORT = 3000;
-server.listen(PORT, () => {
-  console.log(`Server running on http://localhost:${PORT}`);
-});
