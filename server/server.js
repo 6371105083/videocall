@@ -14,12 +14,29 @@ const io = new Server(server, {
 
 app.use(express.static('public'));
 
+const roomMessages = new Map();
+
 io.on('connection', (socket) => {
   console.log('User connected:', socket.id);
 
   socket.on('join-room', (roomId) => {
     socket.join(roomId);
+    const history = roomMessages.get(roomId) || [];
+    socket.emit('room-history', history);
     console.log(`User ${socket.id} joined room ${roomId}`);
+  });
+
+  socket.on('chat-message', (payload) => {
+    const roomId = payload.roomId;
+    const history = roomMessages.get(roomId) || [];
+    history.push(payload);
+    roomMessages.set(roomId, history);
+    io.to(roomId).emit('chat-message', payload);
+    console.log('Chat payload received:', payload);
+  });
+
+  socket.on('typing', ({ roomId, userName, isTyping }) => {
+    socket.to(roomId).emit('typing', { roomId, userName, isTyping });
   });
 
   socket.on('offer', (data) => {

@@ -10,18 +10,18 @@ import CallHeader from './layout/CallHeader';
 import VideoStage from './video/VideoStage';
 import ChatPanel from './chats/ChatPanel';
 
-const api = import.meta.env.VITE_API_URL || 'http://localhost:5000';
-const socket = io(api, { transports: ['websocket'] });
+const api = (import.meta.env.VITE_API_URL || 'http://localhost:3000').trim();
+const socket = io(api, { transports: ['websocket'], reconnection: true, reconnectionAttempts: 5, reconnectionDelay: 500 });
 
 const ICE_CONFIG = {
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
 };
 
-function formatDuration(totalSeconds) {
-  const m = Math.floor(totalSeconds / 60).toString().padStart(2, '0');
-  const s = Math.floor(totalSeconds % 60).toString().padStart(2, '0');
-  return `${m}:${s}`;
-}
+// function formatDuration(totalSeconds) {
+//   const m = Math.floor(totalSeconds / 60).toString().padStart(2, '0');
+//   const s = Math.floor(totalSeconds % 60).toString().padStart(2, '0');
+//   return `${m}:${s}`;
+// }
 
 function initialsFromRoom(roomId) {
   if (!roomId) return '?';
@@ -47,6 +47,14 @@ function VideoCall() {
 
   const [messages, setMessages] = useState([]);
   const [chatInput, setChatInput] = useState('');
+  const [socketConnected, setSocketConnected] = useState(false);
+  const [userName, setUserName] = useState(() => {
+    if (typeof window === 'undefined') return 'Guest';
+    const stored = window.localStorage.getItem('videocall-username');
+    return stored || `Guest-${Math.floor(100 + Math.random() * 900)}`;
+  });
+  const [isTyping, setIsTyping] = useState(false);
+  const [typingUser, setTypingUser] = useState('');
 
   const localVideoRef = useRef(null);
   const remoteVideoRef = useRef(null);
@@ -59,8 +67,9 @@ function VideoCall() {
   const audioCtxRef = useRef(null);
   const analyserRef = useRef(null);
   const rafRef = useRef(null);
-  const timerRef = useRef(null);
+  // const timerRef = useRef(null);
   const toastTimerRef = useRef(null);
+  const typingTimeoutRef = useRef(null);
 
   const showToast = useCallback((message, type = 'info') => {
     setToast({ message, type });
@@ -142,14 +151,21 @@ function VideoCall() {
 
   const joinRoom = () => {
     if (!roomId.trim()) return showToast('Enter a room ID first', 'error');
-    socket.emit('join-room', roomId);
+    if (socketConnected) {
+      socket.emit('join-room', roomId);
+    }
     setHasJoined(true);
+    setMessages([]);
     showToast(`Joined room ${roomId}`, 'success');
   };
 
   const startCall = async () => {
     if (!roomId.trim()) return showToast('Enter a room ID first', 'error');
     try {
+      if (socketConnected) {
+        socket.emit('join-room', roomId);
+      }
+      setMessages([]);
       setConnectionState('connecting');
       const stream = await getLocalStream();
       const pc = createPeerConnection(stream);
@@ -259,13 +275,81 @@ function VideoCall() {
   const sendMessage = () => {
     const text = chatInput.trim();
     if (!text) return;
-    const payload = { roomId, message: text, sender: 'You', time: Date.now() };
-    socket.emit('chat-message', payload);
-    setMessages((prev) => [...prev, payload]);
+    const payload = {
+      roomId,
+      message: text,
+      sender: userName,
+      isOwn: true,
+      time: Date.now(),
+      userName,
+    };
     setChatInput('');
+    socket.emit('chat-message', payload);
+    // setMessages((prev) => [...prev, payload]);
+    socket.emit('typing', { roomId, userName, isTyping: false });
+  };
+
+  const handleChatInput = (value) => {
+    setChatInput(value);
+    if (!roomId) return;
+
+    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+
+    if (value.trim()) {
+      socket.emit('typing', { roomId, userName, isTyping: true });
+      typingTimeoutRef.current = setTimeout(() => {
+        socket.emit('typing', { roomId, userName, isTyping: false });
+      }, 1200);
+    } else {
+      socket.emit('typing', { roomId, userName, isTyping: false });
+    }
   };
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const savedMessages = window.localStorage.getItem(`videocall-messages-${roomId}`);
+    if (roomId && savedMessages) {
+      try {
+        setMessages(JSON.parse(savedMessages));
+      } catch {
+        setMessages([]);
+      }
+    } else {
+      setMessages([]);
+    }
+  }, [roomId]);
+
+  useEffect(() => {
+    if (!roomId) return;
+    window.localStorage.setItem(`videocall-messages-${roomId}`, JSON.stringify(messages));
+  }, [messages, roomId]);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('videocall-username', userName);
+    }
+  }, [userName]);
+
+  useEffect(() => {
+    const handleConnect = () => {
+      setSocketConnected(true);
+      if (roomId.trim()) {
+        socket.emit('join-room', roomId);
+      }
+    };
+
+    const handleDisconnect = () => {
+      setSocketConnected(false);
+    };
+
+    socket.on('connect', handleConnect);
+    socket.on('disconnect', handleDisconnect);
+
+    if (socket.connected && roomId.trim()) {
+      socket.emit('join-room', roomId);
+      setSocketConnected(true);
+    }
+
     socket.on('offer', async ({ offer }) => {
       try {
         setConnectionState('connecting');
@@ -295,8 +379,29 @@ function VideoCall() {
       }
     });
 
-    socket.on('chat-message', (payload) => {
-      setMessages((prev) => [...prev, { ...payload, sender: 'Them' }]);
+socket.on("chat-message", (payload) => {
+  setMessages((prev) => [
+    ...prev,
+    {
+      ...payload,
+      isOwn: payload.userName === userName,
+    },
+  ]);
+});
+
+    socket.on('room-history', (history) => {
+      setMessages(history || []);
+    });
+
+    socket.on('typing', ({ roomId: typingRoomId, userName: typingUserName, isTyping: typingState }) => {
+      if (typingRoomId !== roomId) return;
+      if (typingState) {
+        setTypingUser(typingUserName);
+        setIsTyping(true);
+      } else {
+        setIsTyping(false);
+        setTypingUser('');
+      }
     });
 
     socket.on('user-left', () => {
@@ -306,10 +411,14 @@ function VideoCall() {
     });
 
     return () => {
+      socket.off('connect', handleConnect);
+      socket.off('disconnect', handleDisconnect);
       socket.off('offer');
       socket.off('answer');
       socket.off('ice-candidate');
       socket.off('chat-message');
+      socket.off('room-history');
+      socket.off('typing');
       socket.off('user-left');
     };
   }, [createPeerConnection, roomId, showToast]);
@@ -320,18 +429,23 @@ function VideoCall() {
     }
   }, [isInCall]);
 
-  useEffect(() => {
-    if (isInCall) {
-      timerRef.current = setInterval(() => setCallSeconds((seconds) => seconds + 1), 1000);
-    } else {
-      clearInterval(timerRef.current);
-    }
-    return () => clearInterval(timerRef.current);
-  }, [isInCall]);
+  // useEffect(() => {
+  //   if (isInCall) {
+  //     timerRef.current = setInterval(() => setCallSeconds((seconds) => seconds + 1), 1000);
+  //   } else {
+  //     clearInterval(timerRef.current);
+  //   }
+  //   return () => clearInterval(timerRef.current);
+  // }, [isInCall]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isChatOpen]);
+
+  useEffect(() => {
+    setIsTyping(false);
+    setTypingUser('');
+  }, [roomId]);
 
   useEffect(() => {
     return () => {
@@ -339,8 +453,9 @@ function VideoCall() {
       localStreamRef.current?.getTracks().forEach((track) => track.stop());
       screenStreamRef.current?.getTracks().forEach((track) => track.stop());
       stopMicMeter();
-      clearInterval(timerRef.current);
+      // clearInterval(timerRef.current);
       clearTimeout(toastTimerRef.current);
+      clearTimeout(typingTimeoutRef.current);
     };
   }, []);
 
@@ -355,12 +470,12 @@ function VideoCall() {
   return (
     <div
       ref={containerRef}
-      className="flex h-screen w-full flex-col bg-[#2c3925] font-[Inter,system-ui,sans-serif] text-[#EDEFF4]"
+      className="flex h-screen w-full flex-col bg-[#53ae21] font-[Inter,system-ui,sans-serif] text-[#EDEFF4]"
     >
       <CallHeader
         statusMeta={statusMeta}
         isInCall={isInCall}
-        formattedDuration={formatDuration(callSeconds)}
+        // formattedDuration={formatDuration(callSeconds)}
       />
 
       <main className="relative flex-1 overflow-hidden">
@@ -391,10 +506,14 @@ function VideoCall() {
               <ChatPanel
                 messages={messages}
                 chatInput={chatInput}
-                setChatInput={setChatInput}
+                setChatInput={handleChatInput}
                 onSend={sendMessage}
                 onClose={() => setIsChatOpen(false)}
                 chatEndRef={chatEndRef}
+                userName={userName}
+                setUserName={setUserName}
+                isTyping={isTyping}
+                typingUser={typingUser}
               />
             )}
           </VideoStage>
